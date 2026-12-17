@@ -3,10 +3,11 @@
 Idealização: Suzana Helena, terapeuta.
 Desenvolver. Acompanhar. Transformar.
 
-Protótipo/piloto: persistência em SQLite local. Produção exige banco
-externo, backups, controle de acesso reforçado e revisão de LGPD.
+Piloto: persistência no Google Sheets (planilha ConexaoAzulDB) quando a
+conta de serviço está configurada nos segredos; sem ela, SQLite local de
+demonstração. Produção exige banco externo, backups, controle de acesso
+reforçado e revisão de LGPD.
 """
-import sqlite3
 from datetime import date
 
 import streamlit as st
@@ -49,7 +50,11 @@ st.markdown(
 
 @st.cache_resource
 def conexao():
-    return db.inicializar()
+    try:
+        segredos = dict(st.secrets)
+    except Exception:
+        segredos = {}
+    return db.inicializar(segredos)
 
 
 con = conexao()
@@ -91,9 +96,9 @@ def tela_login():
         "da família, supervisões e evolução em um só lugar."
     )
     st.warning(
-        "⚠️ **Protótipo/piloto:** os dados ficam em um banco local de demonstração e podem "
-        "ser apagados a qualquer momento. Não cadastre dados reais de crianças nesta versão. "
-        "A produção exige banco externo seguro e revisão de LGPD."
+        "⚠️ **Piloto:** os dados ficam na planilha do projeto (Google Sheets) e esta versão "
+        "ainda é de validação. Não cadastre dados reais de crianças sem a revisão de "
+        "segurança e LGPD prevista no projeto."
     )
     aba_login, aba_cadastro = st.tabs(["Entrar", "Criar conta de responsável"])
 
@@ -131,15 +136,11 @@ def tela_login():
                     st.error("Preencha todos os campos. A senha precisa ter pelo menos 6 caracteres.")
                 else:
                     try:
-                        cur = con.execute(
-                            "INSERT INTO criancas (nome, nascimento, responsavel_nome) VALUES (?,?,?)",
-                            (nome_crianca.strip(), nascimento.isoformat(), nome.strip()),
-                        )
-                        crianca_id = cur.lastrowid
-                        con.commit()
+                        crianca_id = db.criar_crianca(
+                            con, nome_crianca.strip(), nascimento.isoformat(), nome.strip())
                         db.criar_usuario(con, nome, email, senha, "responsavel", crianca_id)
                         st.success("Conta criada! Volte à aba **Entrar** e acesse com seu e-mail e senha.")
-                    except sqlite3.IntegrityError:
+                    except db.EmailJaCadastrado:
                         st.error("Já existe uma conta com esse e-mail.")
 
 
@@ -187,11 +188,7 @@ def mostrar_atividades(crianca, permitir_concluir=False):
                     st.caption(f"Orientação: {atividade['orientacao']}")
                 if permitir_concluir and not feito:
                     if st.button("Marcar como concluída", key=f"concluir-{atividade['id']}"):
-                        con.execute(
-                            "UPDATE atividades SET status = 'concluida' WHERE id = ?",
-                            (atividade["id"],),
-                        )
-                        con.commit()
+                        db.concluir_atividade(con, atividade["id"])
                         st.rerun()
 
 
@@ -241,8 +238,9 @@ def mostrar_documentos(crianca):
 def mostrar_biblioteca():
     st.subheader("Biblioteca de apoio")
     st.write("Conteúdos curtos para a família aplicar no dia a dia. (Textos completos entram na próxima etapa do projeto.)")
+    itens = db.biblioteca(con) or BIBLIOTECA
     colunas = st.columns(2)
-    for i, (titulo, texto) in enumerate(BIBLIOTECA):
+    for i, (titulo, texto) in enumerate(itens):
         with colunas[i % 2]:
             cartao(f"📚 {titulo}", texto)
 
@@ -305,13 +303,9 @@ def area_responsavel(usuario):
             conquistas = st.text_area("Conquistas 🌟")
             humor = st.slider("Como estava o humor da criança? (1 = muito difícil, 5 = ótimo)", 1, 5, 3)
             if st.form_submit_button("Salvar registro", type="primary"):
-                con.execute(
-                    """INSERT INTO registros (crianca_id, autor_id, data, como_foi, dificuldades, conquistas, humor)
-                       VALUES (?,?,?,?,?,?,?)""",
-                    (crianca["id"], usuario["id"], data_registro.isoformat(),
-                     como_foi, dificuldades, conquistas, humor),
-                )
-                con.commit()
+                db.criar_registro(con, crianca["id"], usuario["id"],
+                                  data_registro.isoformat(), como_foi,
+                                  dificuldades, conquistas, humor)
                 st.success("Registro salvo. Obrigado por compartilhar! 💙")
         st.subheader("Registros anteriores")
         mostrar_registros(crianca)
@@ -350,7 +344,7 @@ def area_profissional(usuario):
         criancas = db.listar_criancas(con, usuario["id"]) or db.listar_criancas(con)
         col1, col2 = st.columns(2)
         col1.metric("Crianças acompanhadas", len(criancas))
-        total_registros = con.execute("SELECT COUNT(*) FROM registros").fetchone()[0]
+        total_registros = db.total_registros(con)
         col2.metric("Registros das famílias", total_registros)
         for crianca in criancas:
             cartao(crianca["nome"],
@@ -372,18 +366,14 @@ def area_profissional(usuario):
                         st.error("Preencha nome, responsável, e-mail e uma senha com pelo menos 6 caracteres.")
                     else:
                         try:
-                            cur = con.execute(
-                                """INSERT INTO criancas (nome, nascimento, responsavel_nome, diagnostico, observacoes, profissional_id)
-                                   VALUES (?,?,?,?,?,?)""",
-                                (nome.strip(), nascimento.isoformat(), responsavel.strip(),
-                                 diagnostico, observacoes, usuario["id"]),
-                            )
-                            crianca_id = cur.lastrowid
-                            con.commit()
+                            crianca_id = db.criar_crianca(
+                                con, nome.strip(), nascimento.isoformat(),
+                                responsavel.strip(), diagnostico, observacoes,
+                                usuario["id"])
                             db.criar_usuario(con, responsavel, email, senha, "responsavel", crianca_id)
                             st.success(f"{nome} cadastrado(a) e conta da família criada para {email}.")
                             st.rerun()
-                        except sqlite3.IntegrityError:
+                        except db.EmailJaCadastrado:
                             st.error("Já existe uma conta com esse e-mail.")
         crianca = selecionar_crianca(usuario)
         if crianca:
@@ -394,9 +384,7 @@ def area_profissional(usuario):
                 col1.write(f"{resp['nome']} — {resp['email']} ({'ativo' if resp['ativo'] else 'desativado'})")
                 rotulo = "Desativar acesso" if resp["ativo"] else "Reativar acesso"
                 if col2.button(rotulo, key=f"permissao-{resp['id']}"):
-                    con.execute("UPDATE usuarios SET ativo = ? WHERE id = ?",
-                                (0 if resp["ativo"] else 1, resp["id"]))
-                    con.commit()
+                    db.definir_ativo_usuario(con, resp["id"], not resp["ativo"])
                     st.rerun()
     elif pagina == "Planos e atividades":
         st.header("Planos e atividades")
@@ -410,11 +398,7 @@ def area_profissional(usuario):
             objetivos = st.text_area("Objetivos", value=plano["objetivos"] if plano else "")
             estrategias = st.text_area("Estratégias", value=plano["estrategias"] if plano else "")
             if st.form_submit_button("Salvar plano", type="primary"):
-                con.execute(
-                    "INSERT INTO planos (crianca_id, titulo, objetivos, estrategias) VALUES (?,?,?,?)",
-                    (crianca["id"], titulo, objetivos, estrategias),
-                )
-                con.commit()
+                db.salvar_plano(con, crianca["id"], titulo, objetivos, estrategias)
                 st.success("Plano salvo.")
                 st.rerun()
         with st.expander("➕ Nova atividade da semana"):
@@ -426,13 +410,8 @@ def area_profissional(usuario):
                 orientacao = st.text_area("Orientação para a família")
                 if st.form_submit_button("Adicionar atividade", type="primary"):
                     if titulo_atividade.strip():
-                        con.execute(
-                            """INSERT INTO atividades (crianca_id, dia_semana, area, titulo, descricao, orientacao)
-                               VALUES (?,?,?,?,?,?)""",
-                            (crianca["id"], DIAS.index(dia), area, titulo_atividade.strip(),
-                             descricao, orientacao),
-                        )
-                        con.commit()
+                        db.criar_atividade(con, crianca["id"], DIAS.index(dia), area,
+                                           titulo_atividade.strip(), descricao, orientacao)
                         st.success("Atividade adicionada.")
                         st.rerun()
                     else:
@@ -455,11 +434,8 @@ def area_profissional(usuario):
                 link = st.text_input("Link da videochamada (Meet, Zoom etc.)")
                 observacoes = st.text_area("Observações")
                 if st.form_submit_button("Agendar", type="primary"):
-                    con.execute(
-                        "INSERT INTO supervisoes (crianca_id, data, hora, link, observacoes) VALUES (?,?,?,?,?)",
-                        (crianca["id"], data_sup.isoformat(), hora, link, observacoes),
-                    )
-                    con.commit()
+                    db.criar_supervisao(con, crianca["id"], data_sup.isoformat(),
+                                        hora, link, observacoes)
                     st.success("Supervisão agendada.")
                     st.rerun()
         mostrar_supervisoes(crianca)
@@ -476,11 +452,8 @@ def area_profissional(usuario):
                 link = st.text_input("Link do documento (Drive etc.)")
                 if st.form_submit_button("Adicionar", type="primary"):
                     if titulo.strip():
-                        con.execute(
-                            "INSERT INTO documentos (crianca_id, titulo, tipo, descricao, link, data) VALUES (?,?,?,?,?,?)",
-                            (crianca["id"], titulo.strip(), tipo, descricao, link, date.today().isoformat()),
-                        )
-                        con.commit()
+                        db.criar_documento(con, crianca["id"], titulo.strip(), tipo,
+                                           descricao, link, date.today().isoformat())
                         st.success("Documento adicionado.")
                         st.rerun()
                     else:
@@ -502,7 +475,7 @@ def main():
     if st.sidebar.button("Sair"):
         del st.session_state["usuario"]
         st.rerun()
-    st.sidebar.caption("Protótipo/piloto — não use dados reais de crianças.")
+    st.sidebar.caption(f"Piloto · banco: {con.nome} — não use dados reais de crianças sem revisão de LGPD.")
     if usuario["papel"] == "profissional":
         area_profissional(usuario)
     else:
