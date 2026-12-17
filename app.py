@@ -8,6 +8,7 @@ conta de serviço está configurada nos segredos; sem ela, SQLite local de
 demonstração. Produção exige banco externo, backups, controle de acesso
 reforçado e revisão de LGPD.
 """
+import os
 from datetime import date
 
 import streamlit as st
@@ -60,9 +61,23 @@ def conexao():
 con = conexao()
 
 
+def logo_html(largura=84):
+    """Logo (borboleta azul/dourada) centralizada, em SVG inline."""
+    try:
+        caminho = os.path.join(os.path.dirname(os.path.abspath(__file__)), "logo.svg")
+        with open(caminho, encoding="utf-8") as f:
+            svg = f.read()
+    except OSError:
+        return ""
+    svg = svg.replace("<svg ", f'<svg width="{largura}" ', 1)
+    return f'<div style="text-align:center; line-height:0;">{svg}</div>'
+
+
 def cabecalho():
     st.markdown(
-        '<div class="ca-cabecalho"><p class="ca-titulo">💙 Conexão Azul</p>'
+        '<div class="ca-cabecalho">'
+        + logo_html(84)
+        + '<p class="ca-titulo">Conexão Azul</p>'
         '<p class="ca-assinatura">DESENVOLVER · ACOMPANHAR · TRANSFORMAR</p></div>',
         unsafe_allow_html=True,
     )
@@ -469,7 +484,12 @@ def main():
     if not usuario:
         tela_login()
         return
-    st.sidebar.markdown("### 💙 Conexão Azul")
+    st.sidebar.markdown(
+        logo_html(64)
+        + '<p style="text-align:center; font-size:22px; font-weight:800; '
+        f'color:{AZUL}; margin:2px 0 8px;">Conexão Azul</p>',
+        unsafe_allow_html=True,
+    )
     st.sidebar.write(f"**{usuario['nome']}**")
     st.sidebar.caption("Profissional" if usuario["papel"] == "profissional" else "Responsável")
     if st.sidebar.button("Sair"):
